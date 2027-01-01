@@ -166,3 +166,20 @@ test('bulk approve must be explicit and skips invalid source candidates',async()
   assert.equal(bad.rows[0].reviewed_status,'pending');
   assert.equal((await submit({action:'approve-many',versionIds:Array(21).fill(validId),confirmHumanReview:true})).status,400);
 });
+
+test('admin sync settings protected, bounded and readable; manual photo survives text edit',async()=>{
+  const settings={action:'sync-config',enabled:false,hours:24,batch:3};
+  assert.equal((await admin.fetch(post(settings,otherToken))).status,403);
+  assert.equal((await submit({...settings,batch:99})).status,400);
+  assert.equal((await submit(settings)).status,200);
+  const status=await (await admin.fetch(request('sync'))).json();
+  assert.equal(status.config.batch,3);
+  assert.equal(status.config.enabled,0);
+  const item=archiveLegacyCatalog().records.find(x=>x.provinceId==='Son La' && x.section==='places' && x.payload.image?.startsWith('/banner/'));
+  assert.ok(item);
+  const edit=await submit({action:'edit',contentId:item.id,provinceId:'Son La',section:'places',
+    name:item.payload.name,description:'Nội dung cập nhật thử nghiệm có nguồn.',detail:'',sourceUrls});
+  assert.equal(edit.status,200);
+  assert.equal((await submit({action:'moderate',decision:'approve',versionId:edit.data.versionId})).status,200);
+  assert.equal((await publicRead()).find(x=>x.name===item.payload.name).image,item.payload.image);
+});

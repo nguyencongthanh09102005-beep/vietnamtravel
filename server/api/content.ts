@@ -1,3 +1,4 @@
+import {serveMedia} from '../../api/_lib/sync-media.js';
 import { dbQuery, json } from '../../api/_lib/auth.js';
 import { provinceDetailsCatalog, type ProvinceDetailsCatalogItem } from '../../src/data/provinceDetailsData.js';
 import { provincesData, type ProvinceId } from '../../src/data/provincesData.js';
@@ -157,6 +158,8 @@ async function searchIndex() {
 export default {
   async fetch(request: Request) {
     if (request.method !== 'GET') return json({ error: 'Method not allowed' }, 405);
+    const media=new URL(request.url).searchParams.get('media');
+    if(media!==null) return serveMedia(media);
     if (new URL(request.url).searchParams.get('view') === 'index') {
       try { return await searchIndex(); }
       catch { return json({error:'Không tải được danh mục.'},503); }

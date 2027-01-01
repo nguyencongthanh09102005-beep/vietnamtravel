@@ -1,3 +1,5 @@
+import {runSync,syncStatus,undoSync} from '../../api/_lib/catalog-sync.js';
+import {download,knownHost} from '../../api/_lib/sync-media.js';
 import { randomUUID } from 'node:crypto';
 import { dbOne, dbQuery, getRequestAuthSession, json, withinRateLimit } from '../../api/_lib/auth.js';
 import { archiveLegacyCatalog } from '../../src/utils/contentArchive.js';
@@ -148,7 +150,8 @@ async function editOrCreate(body:Body,actor:string) {
   const payload=previous ? bodyObject(JSON.parse(String(previous.payload_json))) :
     mode==='edit' ? (catalogPayload(id)??{}) : {};
   const oldPhoto=typeof payload.image==='string'?payload.image:'';
-  const rightsOk=oldPhoto && allowedLicense(text(payload.imageLicense,100)) &&
+  const keepLocal=oldPhoto.startsWith('/banner/') && catalogPayload(id)?.image===oldPhoto;
+  const rightsOk=keepLocal || oldPhoto && allowedLicense(text(payload.imageLicense,100)) &&
     text(payload.imageAttribution,600) && text(payload.imageCreditUrl,600);
   const next={...payload,image:rightsOk?oldPhoto:'',
     ...(!rightsOk?{imageLicense:'',imageAttribution:'',imageCreditUrl:'',imageStatus:'pending'}:{}),
@@ -180,7 +183,8 @@ async function moderate(body:Body,actor:string) {
     const refs=sources(payload.sourceUrls);
     if(!independentlySourced(refs))return json({error:'Chưa đủ hai nguồn độc lập. Hãy sửa nội dung để bổ sung nguồn trước khi duyệt.'},409);
     const image=text(payload.image,2000),license=text(payload.imageLicense,100);
-    if(image && (!allowedLicense(license)||!text(payload.imageAttribution,600)||!text(payload.imageCreditUrl,600)))
+    const keepLocal=image.startsWith('/banner/') && catalogPayload(id)?.image===image;
+    if(image && !keepLocal && (!allowedLicense(license)||!text(payload.imageAttribution,600)||!text(payload.imageCreditUrl,600)))
       return json({error:'Ảnh chưa đủ giấy phép hoặc ghi công'},409);
     const existing=await dbOne('SELECT province_id,section FROM travel_content_items WHERE content_id=?',[id]);
     if(existing && (existing.province_id!==provinceId||existing.section!==section))return json({error:'Xung đột định danh'},409);
@@ -219,8 +223,8 @@ async function reviewPhoto(body:Body,actor:string) {
   let match=false;
   try {
     const u=new URL(imageUrl),origin=new URL(source);
-    match=u.protocol==='https:' && origin.protocol==='https:' &&
-      ((u.hostname==='upload.wikimedia.org' && u.pathname.startsWith('/wikipedia/commons/') && origin.hostname==='commons.wikimedia.org') ||
+    match=!u.port && !u.username && !u.password && !origin.port && !origin.username && !origin.password && u.protocol==='https:' && origin.protocol==='https:' &&
+      ((['upload.wikimedia.org','thumb.wikimedia.org'].includes(u.hostname) && u.pathname.startsWith('/wikipedia/commons/') && origin.hostname==='commons.wikimedia.org') ||
        (u.hostname==='live.staticflickr.com' && ['flickr.com','www.flickr.com'].includes(origin.hostname)));
   }catch { /* reject malformed URLs */ }
   if(decision==='reject') {
@@ -244,16 +248,26 @@ async function reviewPhoto(body:Body,actor:string) {
   if(normalizedSubjectKey(String(payload.name??''),String(photo.province_id) as ProvinceId)!==
      normalizedSubjectKey(String(photo.subject_name),String(photo.province_id) as ProvinceId))
     return json({error:'Ảnh không khớp tên chủ thể'},409);
-  if(payload.image && String(payload.image).trim())return json({error:'Mục đã có ảnh; cần kiểm tra thủ công trước khi thay'},409);
+  if(payload.image && String(payload.image).trim()) {
+    // Never replace local artwork or treat transient network failures as broken media.
+    const url=String(payload.image);
+    if(!current || !knownHost(url) || !payload.imageCreditUrl ||
+      await download(url,fetch).catch(()=>true))return json({error:'Ảnh đang dùng chưa được xác nhận hỏng'},409);
+  }
   const provinceId=String(current?.province_id??old?.provinceId),section=String(current?.section??old?.section);
   const now=new Date().toISOString();
   const vId='admin_photo_'+randomUUID().replace(/-/g,'');
   const replacement={...payload,image:imageUrl,imageStatus:'verified',imageLicense:license,
     imageCreditUrl:source,imageAttribution:attribution};
+  delete (replacement as Body).imageMissingReason;
   await dbQuery("INSERT INTO travel_content_versions(version_id,content_id,province_id,section,payload_json,source_kind,source_ref,reviewed_status,checked_at,created_at) VALUES (?,?,?,?,?,'verified_external',?,'approved',?,?)",
     [vId,cid,provinceId,section,JSON.stringify(replacement),String(current?.source_ref??old?.sourceFile??''),now,now]);
-  await dbQuery('INSERT INTO travel_content_items(content_id,province_id,section,current_version_id,updated_at) VALUES (?,?,?,?,?) ON CONFLICT(content_id) DO UPDATE SET current_version_id=excluded.current_version_id,updated_at=excluded.updated_at',
-    [cid,provinceId,section,vId,now]);
+  const changed=await dbQuery(`INSERT INTO travel_content_items(content_id,province_id,section,current_version_id,updated_at)
+    SELECT ?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM travel_content_quarantine WHERE content_id=?)
+    ON CONFLICT(content_id) DO UPDATE SET current_version_id=excluded.current_version_id,updated_at=excluded.updated_at
+    WHERE current_version_id=?`,[cid,provinceId,section,vId,now,cid,current?.current_version_id??null]);
+  if(!changed.changes)return json({error:'Nội dung đã thay đổi, hãy tải lại.'},409);
+  await dbQuery("UPDATE travel_image_candidates SET state='rejected' WHERE content_id=? AND image_id<>? AND state='pending'",[cid,id]);
   await dbQuery("UPDATE travel_image_candidates SET state='approved' WHERE image_id=? AND state='pending'",[id]);
   await audit(actor,'photo_approve',cid,vId);
   return json({ok:true,status:'approved',versionId:vId});
@@ -369,6 +383,7 @@ export default {
       if(!session || !emails.includes(session.user.email.toLowerCase()))return json({error:'Không có quyền quản trị'},403);
       if(request.method==='GET') {
         const u=new URL(request.url),view=u.searchParams.get('view')??'summary';
+        if(view==='sync')return json(await syncStatus());
         if(view==='summary')return json(await summary());
         if(view==='items') {
           const provinceId=u.searchParams.get('provinceId')??'';
@@ -401,6 +416,25 @@ export default {
       const raw=await request.text();
       if(raw.length>6000)return json({error:'Nội dung gửi quá lớn'},413);
       const body=bodyObject(JSON.parse(raw)),action=text(body.action,30);
+      if(action==='sync-run') {
+        const province=text(body.provinceId,100);
+        if(province && !validProvince(province))return json({error:'Tỉnh không hợp lệ'},400);
+        return json(await runSync({manual:true,province}));
+      }
+      if(action==='sync-config') {
+        const {enabled,batch,hours}=body;
+        if(typeof enabled!=='boolean' || typeof batch!=='number' || !Number.isInteger(batch) ||
+          batch<1 || batch>12 || typeof hours!=='number' || ![1,6,12,24,48,168].includes(hours))
+          return json({error:'Cấu hình không hợp lệ'},400);
+        await dbQuery('UPDATE travel_sync_control SET enabled=?,batch=?,interval_hours=?,next_at=0 WHERE id=1',
+          [enabled?1:0,batch,hours]);
+        await audit(session.user.id,'sync_config','','',JSON.stringify({enabled,batch,hours}));
+        return json({ok:true});
+      }
+      if(action==='sync-undo') {
+        return await undoSync(text(body.versionId,100),session.user.id)
+          ? json({ok:true}) : json({error:'Phiên bản đã thay đổi. Hãy làm mới.'},409);
+      }
       if(action==='create'||action==='edit')return editOrCreate(body,session.user.id);
       if(action==='moderate')return moderate(body,session.user.id);
       if(action==='archive'||action==='unarchive')return toggleArchive(body,session.user.id);

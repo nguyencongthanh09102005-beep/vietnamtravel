@@ -5,9 +5,7 @@ import { enrichSection } from '../../../api/_lib/auto-enrich.js';
 
 /**
  * Scheduled source verification, identical to the local SQLite enrichment.
- * Confident items (Wikipedia article + Wikidata id + matching location and
- * Commons-licensed illustration) are published ahead of visitor requests.
- * Everything else stays pending. Never changes manually authored records.
+ * Stage candidates for separate verification. Never change manually authored records.
  */
 function hasCronAuthorization(request: Request) {
   const secret = process.env.CRON_SECRET ?? '';
@@ -58,7 +56,7 @@ export default {
         [state,checked,staged,failures,new Date().toISOString(),dayKey]);
       return json({ ok: true, state, date: dayKey, provinces: batch,
         queries: checked, staged, failedQueries: failures,
-        published, note: 'Chỉ nội dung có chứng cứ và ảnh có giấy phép phù hợp được công khai; còn lại lưu chờ kiểm tra.' });
+        published, note: 'Đã đưa ứng viên vào hàng chờ xác minh.' });
     } catch (error) {
       console.error('[content-refresh] failed', error);
       return json({ error: 'Không thể chạy cập nhật; dữ liệu đang hiển thị không bị ảnh hưởng.' }, 503);

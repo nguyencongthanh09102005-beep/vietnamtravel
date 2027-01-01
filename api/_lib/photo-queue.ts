@@ -19,7 +19,7 @@ const approvedCommons=(name:string)=>
   /^(CC0(?: 1\.0)?|CC BY(?: [234]\.0)?|CC BY-SA(?: [234]\.0)?|PUBLIC DOMAIN)$/i.test(name);
 const commonsCdn=(input:string)=>{
   try{const url=new URL(input);return url.protocol==='https:' &&
-    url.hostname==='upload.wikimedia.org' &&
+    !url.username && !url.password && !url.port && ['upload.wikimedia.org','thumb.wikimedia.org'].includes(url.hostname) &&
     url.pathname.startsWith('/wikipedia/commons/');}catch{return false;}
 };
 const flickrCdn=(input:string)=>{
@@ -28,7 +28,7 @@ const flickrCdn=(input:string)=>{
 };
 function dims(value:unknown){const n=Number(value);return Number.isFinite(n)?n:0;}
 function bigEnough(width:number,height:number){
-  return width>=800 && height>=450 && width/height>=1.15;
+  return width>=600 && height>=450 && width/height>=0.5 && width/height<=3;
 }
 const fetchJson=async(url:URL,fetcher:typeof fetch,hosts:string[])=>{
   if(url.protocol!=='https:'||!hosts.includes(url.hostname))throw Error('HOST_NOT_ALLOWED');
@@ -192,19 +192,21 @@ function photoId(contentId:string,sourceUrl:string){
 export async function enqueueImagesForReview(options:{
   fetcher?:typeof fetch;flickrApiKey?:string;includeOpenverse?:boolean;maxItems?:number;
   provinceId?:ProvinceId;includeLegacy?:boolean;offsetItems?:number;
-  provider?:'commons'|'openverse';
+  brokenUrl?:string;
+  provider?:'commons'|'openverse'; contentId?:string;
 }={}){
   const max=Math.max(1,Math.min(50,options.maxItems??25));
   const rows=await dbQuery(
-    `SELECT i.content_id,i.province_id,i.section,v.payload_json
+    `SELECT i.content_id,i.province_id,i.section,json_object('name',json_extract(v.payload_json,'$.name'),'image',json_extract(v.payload_json,'$.image')) AS payload_json
      FROM travel_content_items i JOIN travel_content_versions v
      ON v.version_id=i.current_version_id
-     WHERE v.reviewed_status='approved' AND i.section IN ('places','cuisine')
+     WHERE v.reviewed_status='approved' AND i.section IN ('places','cuisine') AND (? IS NULL OR i.province_id=?)
      UNION ALL
      SELECT candidate_id AS content_id,province_id,section,
        json_object('name',name,'image',image_url,'taxonomyGateVersion',2) AS payload_json
      FROM travel_core_candidates WHERE status IN ('pending','ready_for_review')
-     ORDER BY province_id,section LIMIT 400`,
+       AND (? IS NULL OR province_id=?)
+     ORDER BY province_id,section,content_id`,Array(4).fill(options.provinceId??null),
   );
   const activeIds=new Set(rows.rows.map(row=>String(row.content_id)));
   const legacy=options.includeLegacy ? archiveLegacyCatalog().records.filter(row=>
@@ -216,8 +218,16 @@ export async function enqueueImagesForReview(options:{
   const hidden=await dbQuery('SELECT content_id FROM travel_content_quarantine');
   const quarantined=new Set(hidden.rows.map(row=>String(row.content_id)));
   const candidates=[...legacy,...rows.rows].filter(row=>
-    !quarantined.has(String(row.content_id)) &&
-    (!options.provinceId || String(row.province_id)===options.provinceId));
+    !quarantined.has(String(row.content_id)) && (!options.contentId || options.contentId===row.content_id) &&
+    (!options.provinceId || String(row.province_id)===options.provinceId) &&
+    needsPhoto(row));
+  function needsPhoto(row:{payload_json?:unknown;section?:unknown}) {
+    try {
+      const p=json(JSON.parse(String(row.payload_json)));
+      return (!p.image || p.image===options.brokenUrl) && typeof p.name==='string' &&
+        checkCoreSubjectSpecificity(p.name,row.section as 'places'|'cuisine').specific;
+    } catch { return false; }
+  }
   const summary={checked:0,newImages:0,missing:0,visited:0,errors:[] as string[]};
   const offset=Math.max(0,Math.floor(options.offsetItems??0));
   for(const row of candidates.slice(offset)){
@@ -225,19 +235,23 @@ export async function enqueueImagesForReview(options:{
     summary.visited++;
     let payload:Record<string,unknown>;
     try{payload=json(JSON.parse(String(row.payload_json)));}catch{continue;}
-    if(typeof payload.name!=='string'||payload.image)continue;
+    if(typeof payload.name!=='string'|| (payload.image && payload.image!==options.brokenUrl))continue;
     // Defense-in-depth: do not fetch art for whole cities/provinces, even if
     // the caller forgot to run the cleanup command first.
     const kind=String(row.section);
     if(!['places','cuisine'].includes(kind) ||
         !checkCoreSubjectSpecificity(payload.name,kind as 'places'|'cuisine').specific)continue;
     const id=String(row.province_id) as ProvinceId;
-    const province=provinceDetailsCatalog[id]?.title??id;
+    const province=(provinceDetailsCatalog[id]?.title??id).replace(/^(Tỉnh |TP\. |Thành phố )/i,'');
     summary.checked++;
     const fromCommons=options.provider==='openverse'?[]:await searchCommonsImageCandidates({
       subject:payload.name,province,fetcher:options.fetcher,limit:4,
       onFailure:reason=>summary.errors.push(reason),
     });
+    if(!fromCommons.length && options.provider!=='openverse' && !summary.errors.length) {
+      fromCommons.push(...await searchCommonsImageCandidates({subject:payload.name,province:'',
+        fetcher:options.fetcher,limit:3,onFailure:reason=>summary.errors.push(reason)}));
+    }
     const fromFlickr=options.flickrApiKey ? await searchFlickrImageCandidates({
       subject:payload.name,province,apiKey:options.flickrApiKey,
       fetcher:options.fetcher,limit:4,
@@ -247,8 +261,13 @@ export async function enqueueImagesForReview(options:{
       subject:payload.name,province,fetcher:options.fetcher,limit:3,
       onFailure:reason=>summary.errors.push(reason),
     }) : [];
+    if(options.includeOpenverse && options.provider!=='commons' && !fromOpenverse.length && !summary.errors.length) {
+      fromOpenverse.push(...await searchOpenverseImageCandidates({subject:payload.name.normalize('NFD')
+        .replace(/[\u0300-\u036f]/g,'').replace(/[đĐ]/g,'d'),province:'',fetcher:options.fetcher,limit:3,
+        onFailure:reason=>summary.errors.push(reason)}));
+    }
     const combined=[...fromCommons,...fromFlickr,...fromOpenverse]
-      .filter((candidate,index,array)=>array.findIndex(item=>item.sourceUrl===candidate.sourceUrl)===index)
+      .filter((candidate,index,array)=>candidate.image!==options.brokenUrl && array.findIndex(item=>item.sourceUrl===candidate.sourceUrl)===index)
       .slice(0,5);
     if(!combined.length)summary.missing++;
     for(const item of combined){
@@ -267,4 +286,13 @@ export async function enqueueImagesForReview(options:{
       options.includeOpenverse ? 1200 : 400));
   }
   return summary;
+}
+
+export async function stageVerified(contentId:string,province:string,section:string,name:string,
+  photo:import('./verified-photo.js').VerifiedCommonsPhoto) {
+  await dbQuery(`INSERT OR IGNORE INTO travel_image_candidates
+    (image_id,content_id,province_id,section,subject_name,image_url,source_url,source_kind,
+      license,attribution,width,height,created_at) VALUES(?,?,?,?,?,?,?,'commons',?,?,0,0,?)`,
+    [photoId(contentId,photo.imageCreditUrl),contentId,province,section,name,photo.image,
+      photo.imageCreditUrl,photo.imageLicense,photo.imageAttribution,new Date().toISOString()]);
 }

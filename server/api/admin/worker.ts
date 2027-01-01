@@ -1,3 +1,4 @@
+import {runSync} from '../../../api/_lib/catalog-sync.js';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { json } from '../../../api/_lib/auth.js';
 import { processNextAdminJob } from '../../../api/_lib/admin-jobs.js';
@@ -10,6 +11,9 @@ export default {async fetch(request:Request) {
   if(!timingSafeEqual(createHash('sha256').update(secret).digest(),
     createHash('sha256').update(supplied.slice(7)).digest()))
     return json({error:'Unauthorized'},401);
-  try{return json(await processNextAdminJob());}
+  try{
+    const sync=await runSync();
+    return json({...await processNextAdminJob(),sync});
+  }
   catch(error){console.error('[admin-worker]',error);return json({error:'Không xử lý được tác vụ'},503);}
 }};

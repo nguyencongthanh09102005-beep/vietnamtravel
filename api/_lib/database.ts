@@ -210,6 +210,22 @@ const schema = [
   )`,
 
 
+  `CREATE TABLE IF NOT EXISTS travel_sync_control (
+    id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL DEFAULT 1,
+    batch INTEGER NOT NULL DEFAULT 6, interval_hours INTEGER NOT NULL DEFAULT 24,
+    next_at INTEGER NOT NULL DEFAULT 0, lease TEXT, expires INTEGER NOT NULL DEFAULT 0,
+    day TEXT, calls INTEGER NOT NULL DEFAULT 0
+  )`,
+  'INSERT OR IGNORE INTO travel_sync_control(id) VALUES(1)',
+  `CREATE TABLE IF NOT EXISTS travel_sync_checks (
+    version_id TEXT PRIMARY KEY, checked INTEGER NOT NULL, retry INTEGER NOT NULL,
+    result TEXT NOT NULL, detail TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS travel_sync_media (
+    version_id TEXT PRIMARY KEY, content_id TEXT NOT NULL, previous_id TEXT,
+    original_url TEXT NOT NULL, mime TEXT NOT NULL, bytes TEXT NOT NULL, created_at TEXT NOT NULL
+  )`,
+  'CREATE INDEX IF NOT EXISTS travel_media_owner ON travel_sync_media(content_id)',
   `CREATE TABLE IF NOT EXISTS travel_admin_audit (
     audit_id TEXT PRIMARY KEY, actor_id TEXT NOT NULL, action TEXT NOT NULL,
     content_id TEXT, version_id TEXT, reason TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL

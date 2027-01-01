@@ -93,3 +93,14 @@ npm run build
 ## Giao diện và dữ liệu
 
 Bản đồ Việt Nam SVG tương tác; 34 tỉnh/thành và 2 quần đảo; 4 tab tổng quan, lịch sử, địa điểm, ẩm thực; tìm kiếm không dấu; URL chia sẻ từng tỉnh; link Google Maps; Gemini theo tỉnh với lịch sử chat, lưu lịch trình và tỉnh yêu thích. Phần frontend React/Vite/Tailwind vẫn giữ nguyên.
+
+## Đồng bộ ảnh và nội dung
+
+Trong **/admin → Cập nhật**, chọn một tỉnh hoặc để trống rồi bấm **Đồng bộ ngay**. Xem kết quả ở **Kiểm tra gần đây**, xem ảnh ứng viên ở **Duyệt**. Danh mục đồng bộ nằm trong SQLite/Turso của từng môi trường. Git không chứa ảnh đã tìm được hay dữ liệu của website đang chạy.
+
+- Quét nền dùng cấu hình toàn quốc, mặc định 6 mục/lượt, tối đa 12, khoảng cách tối thiểu 24 giờ. Máy cục bộ dùng SQLite khi `LOCAL_CONTENT_AUTORUN` khác 0 và kiểm tra lịch mỗi giờ. Trên Vercel, `/api/admin/worker` cần `CRON_SECRET` ít nhất 32 ký tự và được lên lịch mỗi ngày theo vercel.json. Rút ngắn khoảng cách trong admin không tăng tần suất cron. Cấu hình chỉ áp dụng cho bộ đồng bộ mới. Tác vụ thủ công và tìm nội dung cũ vẫn chạy riêng.
+- Nút **Tìm lại hình ảnh** chỉ xếp hàng tìm ứng viên. Quét bỏ qua ảnh có sẵn trước khi phân trang. **Đồng bộ ngay** chạy trực tiếp một lô, ưu tiên mục chưa kiểm tra, không cần đợi cron. Có thể chạy lại để tiếp tục. Lỗi tạm thời được thử lại ở lượt đủ điều kiện. Kiểm tra URL chỉ áp dụng cho ảnh bên ngoài trên CDN cho phép. HTTP 404/410 mới được tính là mất ảnh.
+- Mặc định không phát sinh lượt Gemini từ đồng bộ. Bật xác minh hình ảnh bằng `GEMINI_API_KEY` và `CATALOG_AI_DAILY_LIMIT` trên server, ví dụ 6 lượt/ngày UTC (tối đa 100). Giới hạn chỉ áp dụng cho phân tích đồng bộ. Khi bật, hình thu nhỏ và thông tin công khai của mục được gửi tới Gemini. Có thể phát sinh chi phí. Điểm tin cậy do model tự báo, vẫn cần kiểm tra định kỳ.
+- Ảnh tự đăng phải khớp QID có sẵn, có giấy phép và ghi công, qua kiểm tra tệp và được Gemini xác nhận. Ảnh tìm bằng tên cần người duyệt. Nếu nghi trùng, so sánh hai thẻ rồi dùng chức năng gỡ của admin nếu phù hợp. Không tự hợp nhất. Nội dung mới cần qua kiểm tra phân loại và có thêm bằng chứng RSS độc lập ngoài bài Wikipedia. Thiếu chứng cứ sẽ giữ lại để kiểm duyệt.
+- Lưu bản sao thu nhỏ của ảnh tự đăng (tối đa 420.000 byte/ảnh trước khi mã hóa base64) trong bảng travel_sync_media, giữ URL nguồn, tác giả và giấy phép. Theo dõi dung lượng Turso. Không thay ảnh trong public/banner. **Thay đổi tự động có thể hoàn tác** cho phép quay về phiên bản trước hoặc gỡ mục mới nếu chưa có chỉnh sửa tiếp theo. Dữ liệu hàng chờ và lịch sử vẫn nằm trong database.
+- Thử nghiệm bằng `npm run test:api`. Các test dùng ảnh, nguồn tin và Gemini mô phỏng, không cần khóa thật.

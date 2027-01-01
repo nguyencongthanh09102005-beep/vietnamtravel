@@ -64,6 +64,7 @@ export async function reviewPhotoImage(imageId:string,action:'approve'|'reject')
     imageCreditUrl:String(row.source_url),
     imageAttribution:String(row.attribution),imageStatus:'verified',
   };
+  delete (newPayload as Record<string,unknown>).imageMissingReason;
   const versionId=photoVersionId(contentId,newPayload);
   const now=new Date().toISOString();
   await dbQuery(

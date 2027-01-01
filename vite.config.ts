@@ -44,7 +44,7 @@ function localApi(): Plugin {
         'GEMINI_API_KEY', 'GEMINI_MODEL', 'GEMINI_FALLBACK_MODEL', 'GOOGLE_MAPS_API_KEY',
         'CRON_SECRET', 'CONTENT_REVIEW_SECRET', 'ADMIN_EMAILS',
         'FLICKR_API_KEY', 'FLICKR_API_COMMERCIAL_APPROVED', 'BRAVE_SEARCH_API_KEY', 'LOCAL_SOURCE_AI_CLASSIFY',
-        'LOCAL_CONTENT_AUTORUN', 'CONTENT_DB_CANONICAL']) {
+        'LOCAL_CONTENT_AUTORUN', 'CONTENT_DB_CANONICAL','CATALOG_AI_DAILY_LIMIT']) {
         if (process.env[key] === undefined && env[key] !== undefined) {
           process.env[key] = env[key];
         }
@@ -89,8 +89,11 @@ function localApi(): Plugin {
             }
           }
 
+          // Preserve the browser's loopback origin without trusting arbitrary Host headers.
+          const port=(server.httpServer?.address() as AddressInfo | null)?.port;
+          const loopback=['127.0.0.1','[::1]'].find(host=>req.headers.host===host+':'+port)??'localhost';
           const request = new Request(
-            new URL(req.url ?? '/', 'http://localhost:' + (server.httpServer?.address() as AddressInfo | null)?.port).toString(),
+            new URL(req.url ?? '/', 'http://'+loopback+':'+port).toString(),
             {
               method,
               headers,
@@ -148,8 +151,8 @@ function localContentEnrichment(): Plugin {
         if (!localOnly() || photoBusy) return;
         photoBusy = true;
         try {
-          const { repairMissingPhotos } = await server.ssrLoadModule('/api/_lib/photo-repair.ts');
-          const report = await repairMissingPhotos({ maxItems: 25 });
+          const { runSync } = await server.ssrLoadModule('/api/_lib/catalog-sync.ts');
+          const report = await runSync();
           if (report.updated) console.info('[VietnamTravel] Licensed photographs added:', report.updated);
         } catch(error) {
           console.warn('[VietnamTravel] Photo repair skipped:', error);
@@ -206,9 +209,10 @@ function localContentEnrichment(): Plugin {
         daily = setInterval(() => { void run(); }, 24 * 3600 * 1000);
         daily.unref?.();
         // Independent from the slower whole-country catalog scan.
-        // Photo auto-repair disabled: images only enter review queue.
+        photoStartup = setTimeout(() => { void photos(); }, 30000);
+        photoDaily = setInterval(() => { void photos(); }, 3600000);
         feedStartup = setTimeout(() => { void sources(); }, 16000);
-        // No automatic publication of repaired photos.
+
         feedDaily = setInterval(() => { void sources(); }, 24 * 3600 * 1000);
         photoDaily?.unref?.(); feedDaily.unref?.();
       });

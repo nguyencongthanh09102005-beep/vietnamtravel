@@ -3,7 +3,7 @@ interface GeminiPayload {
 }
 export async function generateGeminiText(
   prompt: string,
-  options: { json?: boolean; signal?: AbortSignal } = {},
+  options: { json?: boolean; signal?: AbortSignal; photo?: {mimeType:string;data:string}; fetcher?:typeof fetch } = {},
 ): Promise<string | null> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return null;
@@ -12,15 +12,15 @@ export async function generateGeminiText(
     process.env.GEMINI_FALLBACK_MODEL || 'gemini-3.1-flash-lite',
   ])];
   const deadline = Date.now() + 28_000;
-  for (const model of models) {
-    for (let attempt = 0; attempt < 2; attempt++) {
+  for (const model of options.photo ? models.slice(0,1) : models) {
+    for (let attempt = 0; attempt < (options.photo ? 1 : 2); attempt++) {
       if (options.signal?.aborted || deadline - Date.now() < 1200) return null;
       const controller = new AbortController();
       const abort = () => controller.abort();
       options.signal?.addEventListener('abort', abort, { once: true });
       const timer = setTimeout(() => controller.abort(), Math.min(11_000, deadline - Date.now()));
       try {
-        const response = await fetch(
+        const response = await (options.fetcher??fetch)(
           'https://generativelanguage.googleapis.com/v1beta/models/' +
             encodeURIComponent(model) + ':generateContent',
           {
@@ -28,7 +28,7 @@ export async function generateGeminiText(
             signal: controller.signal,
             headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
             body: JSON.stringify({
-              contents: [{ role: 'user', parts: [{ text: prompt }] }],
+              contents: [{ role: 'user', parts: [{ text: prompt }, ...(options.photo?[{inlineData:options.photo}]:[])] }],
               ...(options.json ? { generationConfig: { responseMimeType: 'application/json' } } : {}),
             }),
           },
@@ -48,7 +48,7 @@ export async function generateGeminiText(
         clearTimeout(timer);
         options.signal?.removeEventListener('abort', abort);
       }
-      if (attempt === 0 && deadline - Date.now() > 1400) {
+      if (!options.photo && attempt === 0 && deadline - Date.now() > 1400) {
         await new Promise(resolve => setTimeout(resolve, 400));
       }
     }

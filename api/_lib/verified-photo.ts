@@ -10,7 +10,7 @@ const clean=(value:unknown)=>typeof value==='string'
 const supportedLicense=(license:string)=>/^(?:CC0(?: 1\.0)?|CC BY(?: [234]\.0)?|CC BY-SA(?: [234]\.0)?|PUBLIC DOMAIN|PD-OLD|PD-USGOV)$/.test(license.toUpperCase());
 const validImage=(url:string)=>{
   try { const p=new URL(url); return p.protocol==='https:' &&
-    p.hostname==='upload.wikimedia.org' &&
+    !p.username && !p.password && !p.port && ['upload.wikimedia.org','thumb.wikimedia.org'].includes(p.hostname) &&
     /^\/wikipedia\/commons\//.test(p.pathname) &&
     /\.(?:jpe?g|png|webp)(?:\/|$)/i.test(p.pathname); }
   catch{return false;}
@@ -123,7 +123,7 @@ export async function findVerifiedCommonsPhoto(args:{
     endpoint.search=new URLSearchParams({
       action:'query',format:'json',formatversion:'2',
       titles:'File:'+filename,prop:'imageinfo',
-      iiprop:'url|extmetadata',iiurlwidth:'640',iilimit:'1',
+      iiprop:'url|extmetadata',iiurlwidth:'500',iilimit:'1',
     }).toString();
     try{
       const response=await fetcher(endpoint.toString(),{

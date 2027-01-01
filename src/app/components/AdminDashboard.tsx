@@ -1,3 +1,4 @@
+import {CatalogSync} from './CatalogSync';
 import { useEffect, useMemo, useState } from 'react';
 import { Archive, ArrowLeft, BookOpen, Check, ChevronRight, Clock3, ExternalLink,
   FileSearch, ImageOff, Images, LoaderCircle, MapPinned, MoreHorizontal,
@@ -429,6 +430,7 @@ export function AdminDashboard() {
           <option value="">Chọn tỉnh/thành</option>
           {provinceOptions.map(([id,p])=><option key={id} value={id}>{p.name}</option>)}
         </select>
+        <CatalogSync province={province} load={apiGet} send={apiPost} reload={reload}/>
         <div className="grid gap-3 sm:grid-cols-2">
           <button type="button" disabled={!province||busy} onClick={()=>void mutate({action:'enqueue',provinceId:province,kind:'photos'},'Đã đưa yêu cầu tìm ảnh vào hàng đợi.')}
             className="flex items-center gap-3 rounded-xl border border-slate-200 p-4 text-left transition hover:border-emerald-400 disabled:opacity-40">

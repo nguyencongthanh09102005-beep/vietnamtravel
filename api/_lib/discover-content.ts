@@ -11,7 +11,7 @@ export interface DiscoveryCandidate {
   provinceId: ProvinceId;
   section: 'places' | 'cuisine';
   sourceRef: string;
-  payload: { name: string; description: string; detail: string; image: string; sourceUrl: string; imageAttribution: string; imageLicense?: string; imageStatus?: 'verified' | 'pending'; wikidataId?: string; coordinates?: unknown; taxonomyGateVersion?: number; taxonomyEvidence?: { categories: string[]; wikidataDescription: string }; reviewReason?: string };
+  payload: { name: string; description: string; detail: string; image: string; sourceUrl: string; imageAttribution: string; imageLicense?: string; imageCreditUrl?: string; imageStatus?: 'verified' | 'pending'; wikidataId?: string; coordinates?: unknown; taxonomyGateVersion?: number; taxonomyEvidence?: { categories: string[]; wikidataDescription: string }; reviewReason?: string };
 }
 
 function normalize(value: string) {
@@ -55,7 +55,7 @@ export function parseWikipediaSuggestions(
     const thumbnail = page.thumbnail && typeof page.thumbnail === 'object'
       ? page.thumbnail as Record<string, unknown> : {};
     const image = typeof thumbnail.source === 'string' &&
-      thumbnail.source.startsWith('https://upload.wikimedia.org/')
+      /^https:\/\/(upload|thumb)\.wikimedia\.org\/wikipedia\/commons\//.test(thumbnail.source)
       ? thumbnail.source : ''; // An unrelated province banner must NEVER represent a specific item.
     const sourceRef = 'https://vi.wikipedia.org/wiki/' + encodeURIComponent(title.replace(/ /g, '_'));
     const payload = {
@@ -64,7 +64,7 @@ export function parseWikipediaSuggestions(
       detail: extract.slice(0, 1800),
       image,
       sourceUrl: sourceRef,
-      imageAttribution: image.startsWith('https://upload.wikimedia.org/')
+      imageAttribution: image
         ? 'Ảnh Wikimedia: cần xác minh giấy phép và tác giả trước khi xuất bản.'
         : 'Chưa tìm được ảnh có giấy phép phù hợp; hiển thị biểu tượng thay ảnh.',
     };

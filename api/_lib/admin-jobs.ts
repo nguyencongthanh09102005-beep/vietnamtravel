@@ -48,7 +48,7 @@ export async function processNextAdminJob() {
       const key=process.env.FLICKR_API_COMMERCIAL_APPROVED==='1'?process.env.FLICKR_API_KEY:undefined;
       const report=await enqueueImagesForReview({
         provinceId,includeLegacy:true,provider,includeOpenverse:provider==='openverse',
-        flickrApiKey:provider==='commons'?key:undefined,maxItems:1,
+        flickrApiKey:provider==='commons'?key:undefined,maxItems:4,
         offsetItems:checkpoint.offset??0,
       });
       if(report.errors.length)throw Error(report.errors.join('; ').slice(0,500));

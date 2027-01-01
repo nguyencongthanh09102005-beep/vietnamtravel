@@ -68,7 +68,7 @@ function allowedLicense(name: string): boolean {
 function commonsFile(url: string): string | null {
   let parsed: URL;
   try { parsed = new URL(url); } catch { return null; }
-  if (parsed.hostname !== 'upload.wikimedia.org' || parsed.protocol !== 'https:') return null;
+  if (!['upload.wikimedia.org','thumb.wikimedia.org'].includes(parsed.hostname) || parsed.protocol !== 'https:') return null;
   const pieces = parsed.pathname.split('/').filter(Boolean);
   const i = pieces.indexOf('thumb');
   // Never accept user-generated paths; image must belong to Commons itself.
@@ -146,6 +146,7 @@ export async function assessCandidate(candidate: DiscoveryCandidate,
       payload: {
         ...payload,
         image: photo,
+        ...(verifiedPhoto ? {imageCreditUrl:verifiedPhoto.imageCreditUrl} : {}),
         imageAttribution: attribution,
         imageLicense: license || undefined,
         imageStatus: photo ? 'verified' : 'pending',
@@ -199,6 +200,7 @@ export async function enrichSection(provinceId: ProvinceId, section: Section, op
     const previous = names.get(name);
     if (previous && previous.sourceKind !== 'legacy_manual' &&
         !previous.versionId.startsWith('auto_')) continue;
+    // Already published items are retried by catalog-sync, independently from discovery.
     if (previous?.versionId.startsWith('auto_v2_')) continue;
     // Match an original record by exact name to enrich it in-place via a new
     // *version*. provinceDetailsData.ts is never touched and remains fallback.

@@ -12,10 +12,13 @@ interface Props {
   kind: DiscoveryKind;
   item: DiscoveryItem;
   provinceTitle: string;
+  onShare:()=>void;
+  onAdd:(name:string)=>void;
+  shareMessage:string;
   onClose: () => void;
 }
 
-export function DiscoveryDetailOverlay({ kind, item, provinceTitle, onClose }: Props) {
+export function DiscoveryDetailOverlay({ kind, item, provinceTitle, onClose, onAdd, onShare, shareMessage }: Props) {
   const dialog = useRef<HTMLElement>(null);
 
   useEffect(() => {
@@ -63,6 +66,12 @@ export function DiscoveryDetailOverlay({ kind, item, provinceTitle, onClose }: P
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-6 sm:px-8">
           <div className="mb-5 inline-flex items-center gap-2 rounded-full bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">
             <MapPin className="h-3.5 w-3.5" aria-hidden="true"/>{provinceTitle}
+          </div>
+          <div className="mb-4 flex flex-wrap items-center gap-3 text-sm">
+            {isPlace && <button type="button" className="rounded-xl bg-emerald-700 px-4 py-2 font-semibold text-white"
+              onClick={() => onAdd(item.name)}>+ Thêm vào lịch trình</button>}
+            <button type="button" onClick={onShare} className="text-sky-800 underline">Chia sẻ</button>
+            <span role="status">{shareMessage}</span>
           </div>
           <h3 className="mb-3 text-lg font-bold text-gray-950">{isPlace ? 'Giới thiệu địa điểm' : 'Giới thiệu món ăn'}</h3>
           <p className="whitespace-pre-line text-sm leading-7 text-gray-700 sm:text-base">

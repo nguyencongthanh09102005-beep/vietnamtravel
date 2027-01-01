@@ -38,7 +38,11 @@ Chọn tỉnh trên bản đồ và nhấn **Lập lịch trình bằng AI** đ�
 
 - Tạo lịch trình có cấu trúc theo các buổi trong ngày, xem lại từng ngày và tổng ngân sách cho cả nhóm.
 - Sửa tên, giờ, chi phí, loại hoạt động; thêm/xóa hoạt động và tạo lại riêng một ngày mà không ghi đè các ngày khác.
-- Đăng nhập để lưu/mở lại/cập nhật/xóa lịch trình vào bảng `travel_plans` của SQLite/Turso; bản nháp của khách không tự lưu.
+- Đăng nhập để lưu/mở lại/cập nhật/xóa lịch trình vào bảng `travel_plans` của SQLite/Turso. Nháp hợp lệ tự lưu trong localStorage theo tỉnh và tài khoản hoặc chế độ khách trên trình duyệt này. Có thể nhập nháp khách sau khi đăng nhập. Dùng **Xóa nháp** nếu dùng máy chung.
+- Ô tìm kiếm xử lý tên cũ, không dấu, lỗi gõ và tên địa điểm/món ăn trong danh mục công khai. Chọn **Thêm vào lịch trình** trong chi tiết để giữ điểm khi tạo lịch hoặc thêm vào ngày đang xem. Nếu lập nháp thủ công, cần ít nhất một điểm mỗi ngày. Điểm chưa có giá cần được nhập chi phí.
+- Khi chọn ít di chuyển, server thử đổi điểm giữa các ngày và đảo đoạn trong ngày (2-opt) theo khoảng cách đường chim bay. Đây là phương án gần đúng. Khi vượt ngân sách, ứng dụng đề xuất giữ nhiều hoạt động nhất theo chi phí dự kiến, giữ điểm bắt buộc và ít nhất một điểm mỗi ngày. Người dùng xác nhận trước khi bỏ điểm.
+- Khi gửi câu hỏi, chatbot nhận thêm tóm tắt chuyến đi và ghi chú theo tỉnh. Giờ tham quan được kiểm tra theo giả định 45 phút mỗi hoạt động. Giờ mở cửa cần kiểm tra riêng.
+- Khi đủ ghim, bấm **Tính đường ô tô** để gửi tọa độ đến máy chủ OSRM công cộng. Thời gian ước tính không tính giao thông trực tiếp. Khi triển khai quy mô lớn, nên dùng dịch vụ định tuyến riêng.
 - Bản đồ lịch trình **theo từng ngày** dùng OpenStreetMap: ghim đánh số cho các địa điểm đủ cụ thể và được dịch vụ geocoding tìm thấy. Món ăn chung/điểm không xác minh được sẽ không có ghim; có nút Google Maps để tự kiểm tra.
 - Nút **Mở chỉ đường Google Maps** đưa các địa điểm theo thứ tự vào Directions (chia thành các chặng nhỏ nếu nhiều điểm); nét đứt trên bản đồ chỉ minh họa thứ tự, **không phải tuyến đường thực tế**. Vị trí từ Nominatim công khai có cache và được giới hạn truy vấn.
 - Giá và vị trí chỉ là gợi ý ước tính; địa điểm, tuyến và giờ mở cửa cần được xác minh trước khi đi.

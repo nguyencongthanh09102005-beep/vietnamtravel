@@ -10,9 +10,9 @@ import { UserMenu } from './components/UserMenu';
 import { VietnamMap } from './components/VietnamMap';
 import { AdminDashboard } from './components/AdminDashboard';
 import { provincesData, type ProvinceId } from '../data/provincesData';
-import { resolveHistoricalProvince, searchHistoricalProvinces } from '../data/historicalProvinceAliases';
+import { resolveHistoricalProvince } from '../data/historicalProvinceAliases';
 import type { AuthStateResponse, AuthUser } from '../types/auth';
-import { normalizeSearchText } from '../utils/text';
+import { rank, readSelection, type Hit, type Section } from '../utils/discovery';
 import type { SavedItinerary } from '../utils/itinerary';
 
 function hasPasswordRecoveryLink(): boolean {
@@ -39,7 +39,33 @@ export default function App() {
   const [authLoading, setAuthLoading] = useState(true);
   const [authConfigured, setAuthConfigured] = useState(false);
   const [user, setUser] = useState<AuthUser | null>(null);
-  const [guestMode, setGuestMode] = useState(false);
+  const [guestMode, setGuestMode] = useState(true);
+  const owner = user ? 'user:' + user.id : 'guest';
+  const [selection, setSelection] = useState(() => readSelection(location.search));
+  const [items, setItems] = useState<Hit[]>([]);
+  const [indexState, setIndexState] = useState<'idle'|'loading'|'ready'|'error'>('idle');
+  const [addition, setAddition] = useState<string | null>(null);
+  const [tripContext, setTripContext] = useState('');
+  const searching = Boolean(keyword.trim());
+  useEffect(() => {
+    if (!searching) return;
+    const controller = new AbortController();
+    setIndexState('loading');
+    const timer = setTimeout(async () => {
+      try {
+        const response = await fetch('/api/content?view=index', {signal: AbortSignal.any([controller.signal,AbortSignal.timeout(10000)]),cache:'no-store'});
+        const data = await response.json();
+        if (!response.ok || !Array.isArray(data.items)) throw Error();
+        if (!controller.signal.aborted) { setItems(data.items); setIndexState('ready'); setActiveSearchIndex(-1); }
+      } catch {
+        if (!controller.signal.aborted) setIndexState('error');
+      }
+    }, 180);
+    return () => { clearTimeout(timer); controller.abort(); setItems([]); };
+  }, [searching]);
+  useEffect(() => {
+    if (activeSearchIndex >= 0) document.getElementById('province-option-' + activeSearchIndex)?.scrollIntoView({block:'nearest'});
+  }, [activeSearchIndex]);
   const [collectionsOpen, setCollectionsOpen] = useState(false);
   const [plannerOpen, setPlannerOpen] = useState(false);
   const [requestedSavedPlan, setRequestedSavedPlan] = useState<SavedItinerary | null>(null);
@@ -50,11 +76,12 @@ export default function App() {
 
     const loadSession = async () => {
       try {
-        const response = await fetch('/api/auth/me', { cache: 'no-store' });
+        const response = await fetch('/api/auth/me', { cache: 'no-store',signal:AbortSignal.timeout(10000) });
         const payload = (await response.json()) as AuthStateResponse;
+        if (!response.ok) throw Error();
         if (!active) return;
         setAuthConfigured(Boolean(payload.configured));
-        setUser(payload.user ?? null);
+        setUser(payload.user ?? null); setGuestMode(!payload.user);
       } catch {
         if (!active) return;
         setAuthConfigured(false);
@@ -74,16 +101,15 @@ export default function App() {
     const onNavigate = () => {
       const id = getProvinceFromUrl();
       setSelectedProvince(id);
+      setSelection(readSelection(location.search));
+      setKeyword(''); setActiveSearchIndex(-1); setShareMessage('');
+      setPlannerOpen(false); setRequestedSavedPlan(null); setAddition(null);
+      setAiOpen(false); setCollectionsOpen(false);
       if (id) setStarted(true);
     };
     window.addEventListener('popstate', onNavigate);
     return () => window.removeEventListener('popstate', onNavigate);
   }, []);
-
-  const provinces = useMemo(
-    () => Object.keys(provincesData) as Array<keyof typeof provincesData>,
-    [],
-  );
 
   useEffect(() => {
     const controller = new AbortController();
@@ -95,49 +121,50 @@ export default function App() {
     return () => controller.abort();
   }, []);
 
-  const filtered = useMemo(() => {
-    const normalizedKeyword = normalizeSearchText(keyword);
-    if (!normalizedKeyword) return [];
-
-    return provinces.filter((province) =>
-      normalizeSearchText(provincesData[province].name).includes(normalizedKeyword)
-      || searchHistoricalProvinces(province, normalizedKeyword)
-      || extraAliases.some(a => a.provinceId === province &&
-        normalizeSearchText(a.alias).includes(normalizedKeyword)),
-    );
-  }, [keyword, provinces, extraAliases]);
-
-  const selectProvince = (province: string) => {
-    if (!Object.prototype.hasOwnProperty.call(provincesData, province)) return;
+  const filtered = useMemo(() => rank(keyword, extraAliases, items), [keyword,extraAliases,items]);
+  function selectProvince(province: string, section?: Section, name?: string, replace = false) {
+    if (!Object.hasOwn(provincesData, province)) return;
     setSelectedProvince(province);
-    setKeyword('');
-    setActiveSearchIndex(-1);
-    setShareMessage('');
+    setSelection(section && name ? {section,name} : null);
+    setKeyword(''); setActiveSearchIndex(-1); setShareMessage(''); setAiOpen(false);
     const url = new URL(window.location.href);
-    if (url.searchParams.get('province') !== province) {
-      url.searchParams.set('province', province);
-      window.history.pushState({}, '', url);
+    url.searchParams.set('province', province);
+    url.searchParams.delete('section'); url.searchParams.delete('item');
+    if (section && name) { url.searchParams.set('section',section); url.searchParams.set('item',name); }
+    if (url.href !== location.href) {
+      if (replace) history.replaceState({}, '', url);
+      else history.pushState({detail: Boolean(section && selectedProvince === province)}, '', url);
     }
+  }
+  const choose = (hit?: Hit) => {
+    if (hit) selectProvince(hit.provinceId,hit.section,hit.name);
   };
 
   const shareProvince = async () => {
     if (!selectedProvince) return;
-    const url = new URL(window.location.href);
+    const url = new URL(location.pathname, location.origin);
     url.searchParams.set('province', selectedProvince);
+    if (selection) { url.searchParams.set('section',selection.section); url.searchParams.set('item',selection.name); }
     try {
       await navigator.clipboard.writeText(url.toString());
       setShareMessage('Đã sao chép liên kết');
     } catch {
-      setShareMessage('Không sao chép được liên kết');
+      window.prompt('Sao chép liên kết', url.href);
     }
   };
 
   const logout = async () => {
     try {
-      await fetch('/api/auth/logout', { method: 'POST' });
-    } finally {
+      const response = await fetch('/api/auth/logout', { method: 'POST' });
+      if (!response.ok) throw Error();
+    } catch {
+      setShareMessage('Chưa đăng xuất được. Kiểm tra kết nối và thử lại.');
+      return;
+    }
+    {
       setUser(null);
-      setGuestMode(false);
+      setRequestedSavedPlan(null); setAddition(null); setTripContext('');
+      setGuestMode(true);
       setAiOpen(false);
       setCollectionsOpen(false);
       setPlannerOpen(false);
@@ -321,7 +348,7 @@ export default function App() {
                   id="province-search"
                   type="search"
                   autoComplete="off"
-                  placeholder="Tìm tỉnh, ví dụ: Ha Noi..."
+                  placeholder="Tìm tỉnh, địa điểm, món ăn…"
                   value={keyword}
                   onChange={(event) => { setKeyword(event.target.value); setActiveSearchIndex(-1); }}
                   onKeyDown={(event) => {
@@ -336,7 +363,7 @@ export default function App() {
                       setActiveSearchIndex((index) => Math.max(index - 1, 0));
                     } else if (event.key === 'Enter' && filtered.length) {
                       event.preventDefault();
-                      selectProvince(filtered[activeSearchIndex >= 0 ? activeSearchIndex : 0]);
+                      choose(filtered[activeSearchIndex >= 0 ? activeSearchIndex : 0]);
                     }
                   }}
                   className="w-full rounded-xl border border-gray-200 bg-white/90 py-2.5 pl-9 pr-3 text-sm shadow-sm outline-none transition focus:border-sky-400 focus:ring-2 focus:ring-sky-100"
@@ -355,23 +382,23 @@ export default function App() {
                   className="absolute left-2 right-2 z-30 mt-2 max-h-56 overflow-y-auto rounded-xl border border-gray-100 bg-white p-1 shadow-lg"
                 >
                   {filtered.length > 0 ? (
-                    filtered.map((province, index) => (
+                    filtered.map((hit, index) => (
                       <button
-                        key={province}
+                        key={JSON.stringify(hit)}
                         id={'province-option-' + index}
                         type="button"
                         role="option"
                         aria-selected={activeSearchIndex === index}
                         onMouseEnter={() => setActiveSearchIndex(index)}
-                        onClick={() => selectProvince(province)}
+                        onClick={() => choose(hit)}
                         className={'block w-full rounded-lg px-3 py-2 text-left text-sm text-gray-700 transition hover:bg-sky-50 focus-visible:bg-sky-50 focus-visible:outline-none ' + (activeSearchIndex === index ? 'bg-sky-50 font-semibold' : '')}
                       >
-                        {provincesData[province].name}
+                        {hit.name}{hit.name !== provincesData[hit.provinceId].name && ' · ' + provincesData[hit.provinceId].name}
                       </button>
                     ))
                   ) : (
                     <p className="px-3 py-2 text-sm text-gray-500">
-                      Không tìm thấy tỉnh thành phù hợp
+                      {indexState === 'loading' ? 'Đang tìm…' : indexState === 'error' ? 'Chỉ tìm được theo tỉnh. Hãy thử lại.' : 'Không có kết quả phù hợp'}
                     </p>
                   )}
                 </div>
@@ -381,7 +408,7 @@ export default function App() {
             <div className="min-h-0 flex-1">
               <VietnamMap
                 selectedProvince={selectedProvince}
-                onSelect={selectProvince}
+                onSelect={id => selectProvince(id)}
               />
             </div>
           </section>
@@ -393,11 +420,15 @@ export default function App() {
               }`}
               aria-hidden={aiOpen}
             >
-              <ProvinceDetails province={selectedProvince} />
+              <ProvinceDetails key={selectedProvince} province={selectedProvince} selection={selection}
+                  onDetail={(kind,name) => selectProvince(selectedProvince, kind, name)}
+                  onDismiss={() => history.state?.detail ? history.back() : selectProvince(selectedProvince,undefined,undefined,true)}
+                  onShare={shareProvince} shareMessage={shareMessage}
+                  onAdd={name => { selectProvince(selectedProvince,undefined,undefined,true); setAddition(name); setPlannerOpen(true); }} />
             </div>
 
             <div className={aiOpen ? 'absolute inset-0 z-20 min-h-0' : 'contents'}>
-              <TravelAiAssistant
+              <TravelAiAssistant key={owner} tripContext={tripContext}
                 province={selectedProvince}
                 open={aiOpen}
                 onToggle={() => setAiOpen((value) => !value)}
@@ -417,16 +448,20 @@ export default function App() {
   return (
     <>
       <AnimatePresence mode="wait">{content}</AnimatePresence>
-      <AiItineraryPlanner
+      {!authLoading && selectedProvince && <AiItineraryPlanner
+        key={JSON.stringify([owner,selectedProvince])} owner={owner}
+        addition={addition} onConsume={() => setAddition(null)}
+        onContext={setTripContext}
+        onProvince={(id,item) => { setRequestedSavedPlan(item??null); setAddition(null); selectProvince(id); }}
         open={plannerOpen}
         provinceId={selectedProvince}
         authenticated={Boolean(user)}
         requestedSavedPlan={requestedSavedPlan}
         onClose={() => {
-          setPlannerOpen(false);
+          setPlannerOpen(false); setAddition(null);
           setRequestedSavedPlan(null);
         }}
-      />
+      />}
       {user && <TravelCollections
         open={collectionsOpen}
         selectedProvince={selectedProvince}
@@ -435,6 +470,7 @@ export default function App() {
         draftItinerary={pendingItinerary}
         onDraftConsumed={() => setPendingItinerary(null)}
         onOpenAiItinerary={(item) => {
+          selectProvince(item.plan.provinceId);
           setRequestedSavedPlan(item);
           setCollectionsOpen(false);
           setPlannerOpen(true);

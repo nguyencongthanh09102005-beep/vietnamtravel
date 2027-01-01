@@ -20,50 +20,67 @@ function formatStatValue(value: string) {
   return value.replace(/\s*\(NQ\s*202\/2025\/QH15\)\s*$/i, '').trim();
 }
 
-export function ProvinceDetails({ province }: { province: string }) {
+export function ProvinceDetails({ province,selection,onDetail,onDismiss,onAdd,onShare,shareMessage }: {
+  province:string; selection:{section:DiscoveryKind;name:string}|null;
+  onDetail:(kind:DiscoveryKind,name:string)=>void; onDismiss:()=>void;
+  onAdd:(name:string)=>void; onShare:()=>void; shareMessage:string
+}) {
   const [activeTab, setActiveTab] = useState<TabType>('overview');
-  const [selectedItem, setSelectedItem] = useState<{ kind: DiscoveryKind; index: number } | null>(null);
+  const [offline,setOffline] = useState(false);
+  const [retry,setRetry] = useState(0);
+  useEffect(() => { if (selection) setActiveTab(selection.section); },[selection]);
   const [remote, setRemote] = useState<{ provinceId: string; data: ProvinceDetailsCatalogItem } | null>(null);
   // Do not show an archived legacy card before the public API responds.
   const current = remote?.provinceId === province ? remote.data : undefined;
 
   useEffect(() => {
-    setActiveTab('overview');
-    setSelectedItem(null);
-    setRemote(null);
+    let failures = 0;
+    let timer: number;
     const controller = new AbortController();
     let inFlight = false;
     const refresh = () => {
       if (!(province in provinceDetailsCatalog) || inFlight || controller.signal.aborted) return;
       inFlight = true;
       void fetch('/api/content?provinceId=' + encodeURIComponent(province), {
-        signal: controller.signal,
+        signal: AbortSignal.any([controller.signal,AbortSignal.timeout(12000)]),
         cache: 'no-store',
       }).then(async response => {
         if (!response.ok) throw Error('CONTENT_API_UNAVAILABLE');
-        const payload = await response.json() as { provinceId?: string; data?: ProvinceDetailsCatalogItem };
-        if (!controller.signal.aborted && payload.provinceId === province && payload.data?.data) {
-          setRemote({ provinceId: province, data: payload.data });
-        }
+        const payload = await response.json() as { source?:string; provinceId?: string; data?: ProvinceDetailsCatalogItem };
+        if (controller.signal.aborted) return;
+        if (payload.provinceId !== province || !payload.data?.data || payload.source === 'database_unavailable') throw Error();
+        failures = 0;
+        setOffline(false);
+        setRemote({ provinceId: province, data: payload.data });
       }).catch(() => {
         if (controller.signal.aborted) return;
         // Keep the overview but not unmoderated cards while DB is unavailable.
         const base = provinceDetailsCatalog[province as keyof typeof provinceDetailsCatalog];
+        failures++;
+        setOffline(true);
         if (base) setRemote({provinceId:province,data:{...base,data:{...base.data,places:[],cuisine:[]}}});
-      }).finally(() => { inFlight = false; });
+        }).finally(() => {
+        inFlight = false;
+        if (controller.signal.aborted) return;
+        clearTimeout(timer);
+        timer = window.setTimeout(() => {
+          if (document.visibilityState === 'visible') refresh();
+        }, failures ? Math.min(60000, 1500 * 2 ** failures) : 45000);
+      });
     };
     refresh();
     // Background localhost enrichment can finish while a province tab is open.
     // Poll only while visible; no user waits on this network request.
-    const timer = setInterval(() => { if (document.visibilityState === 'visible') refresh(); }, 45_000);
+    window.addEventListener('online',refresh);
     const onVisibility = () => { if (document.visibilityState === 'visible') refresh(); };
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       controller.abort();
-      clearInterval(timer);
+      clearTimeout(timer);
+      window.removeEventListener('online',refresh);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [province]);
+  }, [province,retry]);
 
   if (!current && province in provinceDetailsCatalog) {
     return <div className="flex h-full items-center justify-center rounded-2xl bg-white text-sm text-slate-500" role="status">Đang tải nội dung đã kiểm duyệt...</div>;
@@ -81,7 +98,7 @@ export function ProvinceDetails({ province }: { province: string }) {
   }
 
   const { title, banner, data, administrativeSource } = current;
-  const detail = selectedItem ? data[selectedItem.kind][selectedItem.index] : null;
+  const detail = selection && data[selection.section].find(item => item.name === selection.name);
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden rounded-2xl border border-gray-100 bg-white shadow-sm">
@@ -133,6 +150,8 @@ export function ProvinceDetails({ province }: { province: string }) {
       </div>
 
       <div className="custom-scrollbar flex-1 overflow-y-auto p-4 sm:p-6">
+        {offline ? <p role="alert" className="mb-3 text-sm text-amber-800">Chưa xác minh được nội dung. Địa điểm và món ăn tạm ẩn. <button className="underline" onClick={() => setRetry(x=>x+1)}>Thử lại</button></p>
+        : selection && !detail ? <p role="status">Mục này không còn khả dụng. <button className="underline" onClick={onDismiss}>Đóng</button></p> : null}
         <AnimatePresence mode="wait">
           <motion.div
             key={`${province}-${activeTab}`}
@@ -190,7 +209,7 @@ export function ProvinceDetails({ province }: { province: string }) {
                 <p className="text-xs text-gray-500">{data.places.length} địa điểm · Chọn ảnh hoặc tên để xem chi tiết</p>
                 <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
                   {data.places.map((place, index) => (
-                    <button key={index} type="button" onClick={() => setSelectedItem({ kind: 'places', index })}
+                    <button key={index} type="button" onClick={() => onDetail('places',place.name)}
                       aria-label={`Xem chi tiết ${place.name}`}
                       className="group overflow-hidden rounded-2xl border border-gray-100 bg-white text-left transition hover:border-emerald-200 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600">
                       <div className="h-40 overflow-hidden">
@@ -213,7 +232,7 @@ export function ProvinceDetails({ province }: { province: string }) {
                 <p className="text-xs text-gray-500">{data.cuisine.length} gợi ý món ăn · Chọn món để xem chi tiết</p>
                 <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
                   {data.cuisine.map((food, index) => (
-                    <button key={index} type="button" onClick={() => setSelectedItem({ kind: 'cuisine', index })}
+                    <button key={index} type="button" onClick={() => onDetail('cuisine',food.name)}
                       aria-label={`Xem chi tiết ${food.name}`}
                       className="flex gap-4 rounded-2xl border border-gray-100 bg-white p-3 text-left transition hover:border-emerald-200 hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600">
                       <ImageWithFallback src={food.imageStatus === 'pending' ? '' : food.image} alt={food.name} placeholderKind="cuisine" loading="lazy"
@@ -234,9 +253,9 @@ export function ProvinceDetails({ province }: { province: string }) {
           </motion.div>
         </AnimatePresence>
       </div>
-      {selectedItem && detail && (
-        <DiscoveryDetailOverlay kind={selectedItem.kind} item={detail} provinceTitle={title}
-          onClose={() => setSelectedItem(null)} />
+      {selection && detail && (
+        <DiscoveryDetailOverlay kind={selection.section} item={detail} provinceTitle={title}
+          onClose={onDismiss} onAdd={onAdd} onShare={onShare} shareMessage={shareMessage} />
       )}
     </div>
   );

@@ -49,6 +49,7 @@ interface UserDataResponse {
 }
 
 interface TravelAiAssistantProps {
+  tripContext: string;
   province: string;
   open: boolean;
   onToggle: () => void;
@@ -167,6 +168,7 @@ function localFallbackActions(message: string, provinceName: string): MapAction[
 
 export function TravelAiAssistant({
   province,
+  tripContext,
   open,
   onToggle,
   authenticated = false,
@@ -180,8 +182,10 @@ export function TravelAiAssistant({
   const [syncRetry, setSyncRetry] = useState(0);
   const [saveRetry, setSaveRetry] = useState(0);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const writes = useRef(Promise.resolve());
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  useEffect(()=>{ setDraft(''); },[province]);
   const current = provinceDetailsCatalog[province as keyof typeof provinceDetailsCatalog];
   const provinceName = current?.title ?? '';
   const messages = province ? messagesByProvince[province] ?? [] : [];
@@ -234,10 +238,11 @@ export function TravelAiAssistant({
 
     setSyncStatus('saving');
     saveTimerRef.current = setTimeout(() => {
-      void (async () => {
+      writes.current = writes.current.then(async () => {
+        if (!active) return;
         try {
           const response = await fetch('/api/user-data', {
-            method: 'PATCH',
+            method: 'PATCH', signal: AbortSignal.timeout(12000),
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ aiChats: messagesByProvince }),
           });
@@ -246,7 +251,7 @@ export function TravelAiAssistant({
         } catch {
           if (active) setSyncStatus('error');
         }
-      })();
+      });
     }, 800);
 
     return () => {
@@ -310,6 +315,7 @@ export function TravelAiAssistant({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           provinceId: province,
+          tripContext,
           message: text,
           history: previousMessages
             .slice(-6)
@@ -600,7 +606,7 @@ export function TravelAiAssistant({
             </form>
 
             <p className="mt-2 text-center text-[10px] text-gray-400">
-              AI chỉ trả lời trong phạm vi {provinceName}. Hãy kiểm tra lại thông tin quan trọng trước chuyến đi.
+              {tripContext && 'Khi hỏi, AI nhận tóm tắt chuyến đi và ghi chú. '}AI chỉ trả lời trong phạm vi {provinceName}. Hãy kiểm tra lại thông tin quan trọng trước chuyến đi.
             </p>
           </div>
         </>

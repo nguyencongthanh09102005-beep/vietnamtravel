@@ -1,3 +1,4 @@
+import { arrange, checkDay, nameKey } from '../../../src/utils/trip-engine.js';
 import { provinceDetailsCatalog } from '../../../src/data/provinceDetailsData.js';
 import { parseRequest, validateStoredPlan, recalculatePlan } from '../../../src/utils/itinerary.js';
 import { generateGeminiText } from '../../../api/_lib/gemini.js';
@@ -23,6 +24,9 @@ export default {
     if (!trip) {
       return json({ error: 'Chọn tỉnh, 1–14 ngày, 1–20 người, ngân sách 200.000–100.000.000đ và phong cách hợp lệ.' }, 400);
     }
+    const pins = input.pins ?? [];
+    if (!Array.isArray(pins) || pins.length > 12 || pins.some(n => typeof n !== 'string' || !n.trim() || n.length>160))
+      return json({error:'Danh sách điểm đã chọn không hợp lệ.'},400);
     const targetDay = input.regenerateDay === undefined ? null : input.regenerateDay;
     if (targetDay !== null && (!Number.isInteger(targetDay) ||
         (targetDay as number) < 1 || (targetDay as number) > trip.days)) {
@@ -70,7 +74,11 @@ export default {
     // The *only* destinations Gemini can use. Names are explanatory only:
     // server-side normalization ignores every AI-generated name and coordinate.
     const eligible = mappedPlaces.map(place => ({ placeId: place.id, name: place.name }));
+    const required = mappedPlaces.filter(p => pins.some(n=>nameKey(n)===nameKey(p.name))).map(p=>p.id);
+    if (required.length>trip.days*5) return json({error:'Hãy tăng số ngày hoặc giảm số điểm đã chọn.'},400);
     const prompt = [
+      'Đảm bảo ghé tất cả các ID sau trong chuyến đi: '+JSON.stringify(required),
+      'Mỗi mô tả chỉ gắn với điểm đó, không nhắc điểm trước, sau hay buổi cố định. Cách nhau ít nhất 45 phút.',
       'Bạn là AI sắp xếp lịch trình du lịch Việt Nam. Trả về MỘT JSON object đúng schema, không markdown.',
       'Tỉnh/thành DUY NHẤT: ' + province.title + ' (id: ' + trip.provinceId + ').',
       'Số ngày: ' + trip.days + '; số người: ' + trip.partySize +
@@ -107,7 +115,7 @@ export default {
       if (overallSignal.aborted) break;
       const output = await generateGeminiText(
         prompt + (retry
-          ? '\nLần trước có placeId không thuộc danh sách, điểm bị lặp, thiếu ngày hoặc sai schema. Chỉ dùng placeId hợp lệ theo đúng JSON, không tự viết tên hay tọa độ.'
+          ? '\nKiểm tra điểm đã chọn và khoảng cách giờ ít nhất 45 phút. Lần trước có placeId không thuộc danh sách, điểm bị lặp, thiếu ngày hoặc sai schema. Chỉ dùng placeId hợp lệ theo đúng JSON, không tự viết tên hay tọa độ.'
           : ''),
         { json: true, signal: overallSignal },
       );
@@ -115,13 +123,19 @@ export default {
       try {
         const clean = output.trim().replace(/^\x60{3}(?:json)?\s*/i, '').replace(/\s*\x60{3}$/, '');
         fresh = normalizeGroundedItinerary(JSON.parse(clean), trip, mappedPlaces);
-        if (fresh) break;
+        if (fresh) {
+          const used = new Set(fresh.schedule.flatMap(d=>d.stops.map(s=>s.placeId)));
+          if (required.every(id=>used.has(id)) &&
+              fresh.schedule.every(day => !checkDay(day.stops).length)) break;
+          fresh=null;
+        }
       } catch { /* Retry invalid AI JSON once; never return hallucinated stops. */ }
     }
     if (!fresh) return json({ error: 'AI chưa tạo được lịch trình với địa điểm đã xác minh. Hãy thử lại, không sử dụng vị trí chưa kiểm chứng.' }, 502);
     // Since titles are server-supplied, trusted place IDs are preserved through
     // validation, saving, editing, and map resolution.
 
+    fresh = arrange(fresh,new Map(mappedPlaces.map(place=>[place.id,place])),targetDay as number|null);
     if (targetDay !== null && original) {
       const merged = recalculatePlan({
         ...original,

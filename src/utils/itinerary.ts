@@ -72,7 +72,7 @@ const amount = (value: unknown): value is number => integer(value) && value >= 0
 
 export function parseRequest(value: unknown): ItineraryRequest | null {
   if (!isObj(value)) return null;
-  if (typeof value.provinceId !== 'string' || !(value.provinceId in provincesData)) return null;
+  if (typeof value.provinceId !== 'string' || !Object.hasOwn(provincesData,value.provinceId)) return null;
   if (!integer(value.days) || value.days < 1 || value.days > 14) return null;
   if (!integer(value.partySize) || value.partySize < 1 || value.partySize > 20) return null;
   if (!integer(value.totalBudgetVnd) || value.totalBudgetVnd < 200_000 || value.totalBudgetVnd > 100_000_000) return null;
@@ -80,7 +80,7 @@ export function parseRequest(value: unknown): ItineraryRequest | null {
   const startDate = value.startDate === undefined || value.startDate === null || value.startDate === ''
     ? null : value.startDate;
   if (startDate !== null && (typeof startDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(startDate) ||
-    Number.isNaN(Date.parse(startDate + 'T00:00:00Z')))) return null;
+    Number.isNaN(Date.parse(startDate + 'T00:00:00Z')) || new Date(startDate+'T00:00:00Z').toISOString().slice(0,10)!==startDate)) return null;
   const arrivalTransportVnd = value.arrivalTransportVnd === undefined ? 0 : value.arrivalTransportVnd;
   if (!amount(arrivalTransportVnd) || (value.includeArrivalTransport === true &&
       (arrivalTransportVnd < 1 || arrivalTransportVnd > value.totalBudgetVnd - 200_000))) return null;

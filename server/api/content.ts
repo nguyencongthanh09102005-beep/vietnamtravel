@@ -134,9 +134,33 @@ export function mergeVerifiedContent(
   return result;
 }
 
+// Same moderation gate and per-province limit as the detail page. Only expose names.
+async function searchIndex() {
+  const rows = await dbQuery(`SELECT * FROM (
+    SELECT i.province_id,i.content_id,i.section,v.version_id,v.payload_json,
+      row_number() OVER (PARTITION BY i.province_id ORDER BY i.content_id) AS pos
+    FROM travel_content_items i JOIN travel_content_versions v ON v.version_id=i.current_version_id
+    WHERE v.reviewed_status='approved' AND v.province_id=i.province_id
+      AND v.section=i.section AND v.content_id=i.content_id
+    ) WHERE pos<=200 ORDER BY province_id,pos`, []);
+  const removed = await dbQuery('SELECT province_id,content_id FROM travel_content_quarantine', []);
+  const items = (Object.keys(provincesData) as ProvinceId[]).flatMap(provinceId => {
+    const blocked = new Set(removed.rows.filter(r => r.province_id === provinceId).map(r => String(r.content_id)));
+    const { data } = mergeVerifiedContent(provinceId, rows.rows.filter(r => r.province_id === provinceId),
+      blocked, process.env.CONTENT_DB_CANONICAL === '1');
+    return (['places','cuisine'] as const).flatMap(section =>
+      data[section].map(({name}) => ({provinceId, section, name})));
+  });
+  return Response.json({items}, {headers:{'Cache-Control':'no-store'}});
+}
+
 export default {
   async fetch(request: Request) {
     if (request.method !== 'GET') return json({ error: 'Method not allowed' }, 405);
+    if (new URL(request.url).searchParams.get('view') === 'index') {
+      try { return await searchIndex(); }
+      catch { return json({error:'Không tải được danh mục.'},503); }
+    }
     const provinceId = new URL(request.url).searchParams.get('provinceId') ?? '';
     if (!Object.prototype.hasOwnProperty.call(provincesData, provinceId)) {
       return json({ error: 'Tỉnh thành không hợp lệ.' }, 400);

@@ -1,4 +1,7 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { restore, appendPicks, tripSummary } from '../../utils/trip-draft';
+import { budgetOption, checkDay, nameKey } from '../../utils/trip-engine';
+import { parseRequest, validateStoredPlan } from '../../utils/itinerary';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AlertTriangle, ArrowRight, BookmarkCheck, CalendarDays, Check, ChevronRight,
   CircleDollarSign, LoaderCircle, MapPinned, Pencil, Plus, RefreshCw,
@@ -17,6 +20,11 @@ import {
 } from '../../utils/itinerary';
 
 interface Props {
+  owner:string;
+  addition:string|null;
+  onConsume:()=>void;
+  onProvince:(id:string,item?:SavedItinerary)=>void;
+  onContext:(value:string)=>void;
   open: boolean;
   provinceId: string;
   authenticated: boolean;
@@ -62,35 +70,87 @@ function Label({ children }: { children: ReactNode }) {
   return <span className="mb-1 block text-xs font-semibold text-slate-700">{children}</span>;
 }
 
-export function AiItineraryPlanner({ open, provinceId, authenticated, requestedSavedPlan, onClose }: Props) {
+export function AiItineraryPlanner({ owner,addition,onConsume,onProvince,onContext,open, provinceId, authenticated, requestedSavedPlan, onClose }: Props) {
+  const storageKey = 'travel:v1:'+owner+':'+provinceId;
+  const [initial] = useState(()=>{
+    try { return restore(localStorage.getItem(storageKey),provinceId); }
+    catch { return null; }
+  });
+  const [guestDraft,setGuestDraft]=useState(()=>{
+    if (!authenticated) return null;
+    try { return restore(localStorage.getItem('travel:v1:guest:'+provinceId),provinceId); }
+    catch { return null; }
+  });
+  const [pins,setPins]=useState<string[]>(initial?.pins??[]);
+  const [localStatus,setLocalStatus]=useState('');
+  const localSaved=useRef(false);
+  localSaved.current=localStatus.startsWith('Đã');
   const dialog = useRef<HTMLElement>(null);
   const dirtyRef = useRef(false);
   const busyRef = useRef(false);
   const closeRef = useRef(onClose);
   const requestAbort = useRef<AbortController | null>(null);
-  const [form, setForm] = useState<ItineraryRequest>(() => baseRequest(provinceId));
-  const [plan, setPlan] = useState<StructuredItinerary | null>(null);
+  const [form, setForm] = useState<ItineraryRequest>(() => initial?.form ?? baseRequest(provinceId));
+  const [plan, setPlan] = useState<StructuredItinerary | null>(initial?.plan??null);
   const [saved, setSaved] = useState<SavedItinerary[]>([]);
-  const [savedId, setSavedId] = useState<string | null>(null);
-  const [revision, setRevision] = useState(1);
+  const [savedId, setSavedId] = useState<string | null>(initial?.savedId??null);
+  const [revision, setRevision] = useState(initial?.revision??1);
   const [selectedDay, setSelectedDay] = useState(1);
   const [editingStop, setEditingStop] = useState<string | null>(null);
   const [editorExpanded, setEditorExpanded] = useState(false);
-  const [dirty, setDirty] = useState(false);
+  const [dirty, setDirty] = useState(Boolean(initial?.plan));
   const [busy, setBusy] = useState(false);
   const [busySave, setBusySave] = useState(false);
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState(initial?'Đã khôi phục bản nháp trên thiết bị.':'');
   const [listLoading, setListLoading] = useState(false);
   dirtyRef.current = dirty;
-  busyRef.current = busy;
+  busyRef.current = busy || busySave;
   closeRef.current = onClose;
 
-  useEffect(() => {
-    if (provinceId in provincesData && !plan) {
-      setForm(old => ({ ...old, provinceId: provinceId as ProvinceId }));
-    }
-  }, [provinceId, plan]);
+  useEffect(()=>{
+    if (!addition) return;
+    if (pins.some(n=>nameKey(n)===nameKey(addition))) setNotice('Điểm này đã được chọn.');
+    else if (pins.length>=12 || addition.length>160) setError('Tối đa 12 điểm, mỗi tên tối đa 160 ký tự.');
+    else setPins(old=>old.includes(addition)?old:[...old,addition]);
+    onConsume();
+  },[addition,pins,onConsume]);
+
+  useEffect(()=>{
+    const clean=parseRequest(form);
+    const active=Boolean(plan || pins.length || JSON.stringify(form)!==JSON.stringify(baseRequest(provinceId)));
+    onContext(active?tripSummary(form,plan,pins):'');
+    try {
+      if (!active || (savedId && !dirty && !pins.length && JSON.stringify(clean)===JSON.stringify(parseRequest(plan)))) {
+        localStorage.removeItem(storageKey);
+        setLocalStatus('');
+      } else if (clean && (!plan || validateStoredPlan(plan))) {
+        localStorage.setItem(storageKey,JSON.stringify({form:clean,plan,pins,
+          savedId,revision}));
+        setLocalStatus('Đã lưu nháp trên thiết bị');
+      } else setLocalStatus('Dữ liệu chưa hợp lệ. Chưa lưu cập nhật.');
+    } catch { setLocalStatus('Không lưu được bản nháp trên thiết bị.'); }
+  },[form,plan,pins,savedId,revision,dirty,storageKey,provinceId,onContext]);
+
+  function importGuest() {
+    if (!guestDraft || !window.confirm('Dùng nháp khách của tỉnh này thay cho nội dung đang mở? Bản trên tài khoản không đổi cho tới khi bạn lưu.')) return;
+    setForm(guestDraft.form); setPins(guestDraft.pins); setPlan(guestDraft.plan);
+    setDirty(Boolean(guestDraft.plan)); setSavedId(null); setRevision(1); setSelectedDay(1);
+    setEditingStop(null); setGuestDraft(null); setNotice('Đã sao chép bản nháp khách.'); setError('');
+  }
+
+  function applyPicks() {
+    const next=appendPicks(plan??form,plan,pins,plan?selectedDay:undefined);
+    if (!next) { setError('Kiểm tra thông tin, mỗi ngày cần từ 1 đến 12 điểm.'); return; }
+    setError(''); setPlan(next); setDirty(true); setEditorExpanded(true);
+    setNotice('Đã thêm các điểm chưa có. Hãy kiểm tra giờ và nhập chi phí cho từng điểm.');
+  }
+
+  function resetDraft() {
+    if (!window.confirm('Xóa nháp trên thiết bị và bắt đầu lại? Bản đã lưu trên tài khoản vẫn được giữ.')) return;
+    setForm(baseRequest(provinceId)); setPlan(null); setSavedId(null); setRevision(1);
+    setDirty(false); setSelectedDay(1); setPins([]); setEditingStop(null); setNotice(''); setError('');
+  }
 
   useEffect(() => {
     if (!open) return;
@@ -99,7 +159,7 @@ export function AiItineraryPlanner({ open, provinceId, authenticated, requestedS
     const onKeyboard = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
-        if (!busyRef.current && (!dirtyRef.current || window.confirm('Bạn có thay đổi chưa lưu. Đóng mà không lưu?'))) {
+        if (!busyRef.current && (!dirtyRef.current || localSaved.current || window.confirm('Đóng khi chưa lưu?'))) {
           requestAbort.current?.abort();
           closeRef.current();
         }
@@ -136,7 +196,7 @@ export function AiItineraryPlanner({ open, provinceId, authenticated, requestedS
     // The list in the planner continues to refresh through /api/itineraries.
     if (dirtyRef.current && !window.confirm('Bỏ thay đổi chưa lưu để mở lịch trình khác?')) return;
     setPlan(recalculatePlan(requestedSavedPlan.plan));
-    setForm({ ...requestedSavedPlan.plan });
+    setPins([]); setForm(parseRequest(requestedSavedPlan.plan)!);
     setSavedId(requestedSavedPlan.id);
     setRevision(requestedSavedPlan.revision);
     setSelectedDay(1);
@@ -161,7 +221,7 @@ export function AiItineraryPlanner({ open, provinceId, authenticated, requestedS
   }
 
   function close() {
-    if (dirty && !window.confirm('Bạn có thay đổi chưa lưu. Đóng mà không lưu?')) return;
+    if (busySave || (dirty && !localStatus.startsWith('Đã') && !window.confirm('Đóng khi chưa lưu?'))) return;
     requestAbort.current?.abort();
     onClose();
   }
@@ -175,7 +235,7 @@ export function AiItineraryPlanner({ open, provinceId, authenticated, requestedS
   }
 
   async function generate(regenerateDay?: number) {
-    if (busy) return;
+    if (busy || busySave) return;
     if (!regenerateDay && dirty && !window.confirm('Tạo lịch trình mới sẽ thay bản nháp chưa lưu. Tiếp tục?')) return;
     setError('');
     setNotice('');
@@ -190,7 +250,7 @@ export function AiItineraryPlanner({ open, provinceId, authenticated, requestedS
           includeArrivalTransport: plan.includeArrivalTransport, arrivalTransportVnd: plan.arrivalTransportVnd,
           preferences: plan.preferences,
         }, regenerateDay, currentPlan: plan }
-        : form;
+        : { ...parseRequest(form),pins };
       const response = await fetch('/api/itineraries/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -199,7 +259,13 @@ export function AiItineraryPlanner({ open, provinceId, authenticated, requestedS
       });
       const payload = await response.json() as { plan?: StructuredItinerary; error?: string };
       if (!response.ok || !payload.plan) throw new Error(payload.error || 'Không tạo được lịch trình.');
-      setPlan(recalculatePlan(payload.plan));
+      if (controller.signal.aborted) return;
+      const fresh=validateStoredPlan(payload.plan);
+      if (!fresh || fresh.provinceId!==provinceId) throw Error('Lịch trình trả về không hợp lệ.');
+      const keep = regenerateDay && plan ? pins.filter(name=>plan.schedule[regenerateDay-1].stops.some(s=>nameKey(s.title)===nameKey(name))) : pins;
+      const next=appendPicks(fresh,fresh,keep,regenerateDay);
+      if (!next) throw Error('Không đủ chỗ cho các điểm tự chọn. Hãy giảm số điểm.');
+      setPlan(next);
       setSelectedDay(regenerateDay ?? 1);
       setEditingStop(null);
       setDirty(true);
@@ -236,6 +302,8 @@ export function AiItineraryPlanner({ open, provinceId, authenticated, requestedS
       setError('Mỗi ngày cần ít nhất một hoạt động.');
       return;
     }
+    const removed=day.stops.find(s=>s.id===stopId);
+    if (removed) setPins(old=>old.filter(n=>nameKey(n)!==nameKey(removed.title)));
     changePlan(current => ({
       ...current,
       schedule: current.schedule.map(item => item.day === dayNumber
@@ -263,7 +331,7 @@ export function AiItineraryPlanner({ open, provinceId, authenticated, requestedS
   }
 
   async function savePlan() {
-    if (!plan || !authenticated || busySave) return;
+    if (!plan || !authenticated || busySave || busy) return;
     setBusySave(true);
     setError('');
     try {
@@ -275,11 +343,16 @@ export function AiItineraryPlanner({ open, provinceId, authenticated, requestedS
           : { plan }),
       });
       const data = await response.json() as { item?: SavedItinerary; error?: string };
+      if (savedId && (response.status===409 || response.status===404)) {
+        await refreshSaved();
+        setError('Bản trên tài khoản đã thay đổi hoặc bị xóa. Nháp vẫn còn. Mở bản trên tài khoản hoặc lưu nháp thành bản mới.');
+        setSavedId(null); setRevision(1); setDirty(true); return;
+      }
       if (!response.ok || !data.item) throw new Error(data.error || 'Không lưu được lịch trình.');
       setSavedId(data.item.id);
       setRevision(data.item.revision);
       setPlan(data.item.plan);
-      setDirty(false);
+      setDirty(false); setPins([]);
       setNotice('Đã lưu lịch trình vào tài khoản.');
       await refreshSaved();
     } catch (err) {
@@ -288,9 +361,10 @@ export function AiItineraryPlanner({ open, provinceId, authenticated, requestedS
   }
 
   function openSaved(item: SavedItinerary) {
-    if (dirty && !window.confirm('Bỏ thay đổi chưa lưu để mở lịch trình khác?')) return;
+    if (item.plan.provinceId!==provinceId) { onProvince(item.plan.provinceId,item); return; }
+    if ((dirty || pins.length) && !window.confirm('Bỏ thay đổi chưa lưu để mở lịch trình khác?')) return;
     setPlan(recalculatePlan(item.plan));
-    setForm({ ...item.plan });
+    setPins([]); setForm(parseRequest(item.plan)!);
     setSavedId(item.id);
     setRevision(item.revision);
     setSelectedDay(1);
@@ -309,7 +383,7 @@ export function AiItineraryPlanner({ open, provinceId, authenticated, requestedS
       if (!response.ok) throw new Error(payload.error || 'Không xóa được.');
       setSaved(old => old.filter(entry => entry.id !== item.id));
       if (savedId === item.id) {
-        setPlan(null); setSavedId(null); setDirty(false); setRevision(1);
+        setPlan(null); setSavedId(null); setDirty(false); setRevision(1); setForm(baseRequest(provinceId)); setPins([]);
       }
       setNotice('Đã xóa lịch trình.');
     } catch (err) {
@@ -317,6 +391,7 @@ export function AiItineraryPlanner({ open, provinceId, authenticated, requestedS
     }
   }
 
+  const suggestion=useMemo(()=>plan?budgetOption(plan,pins):null,[plan,pins]);
   if (!open) return null;
   const currentDay: ItineraryDay | undefined = plan?.schedule.find(day => day.day === selectedDay);
   const dailyTotal = currentDay?.stops.reduce((sum, stop) => sum + stop.estimatedCostVnd, 0) ?? 0;
@@ -334,13 +409,15 @@ export function AiItineraryPlanner({ open, provinceId, authenticated, requestedS
             </p>
             <h2 id="planner-title" className="truncate text-lg font-bold text-slate-950 sm:text-2xl">Lập lịch trình thông minh</h2>
           </div>
+          {busy && <button type="button" onClick={() => requestAbort.current?.abort()}
+            className="text-xs font-semibold text-rose-700 underline">Hủy yêu cầu AI</button>}
           <button type="button" onClick={close} aria-label="Đóng AI Planner"
             className="rounded-full p-2.5 text-slate-600 hover:bg-slate-100">
             <X className="h-5 w-5" />
           </button>
         </header>
 
-        <div className="min-h-0 flex-1 overflow-y-auto">
+        <fieldset disabled={busySave || busy} className="min-h-0 min-w-0 flex-1 overflow-y-auto">
           <div className="grid gap-5 p-4 lg:grid-cols-[285px_minmax(0,1fr)] lg:gap-6 lg:p-6">
             <aside className="space-y-4">
               <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
@@ -348,7 +425,7 @@ export function AiItineraryPlanner({ open, provinceId, authenticated, requestedS
                 <div className="space-y-3">
                   <label className="block">
                     <Label>Điểm đến</Label>
-                    <select value={form.provinceId} onChange={event => updateForm({ provinceId: event.target.value as ProvinceId })}
+                    <select value={form.provinceId} disabled={busy || busySave} onChange={event => onProvince(event.target.value)}
                       className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm">
                       {Object.entries(provincesData).map(([id, item]) => <option key={id} value={id}>{item.name}</option>)}
                     </select>
@@ -419,14 +496,24 @@ export function AiItineraryPlanner({ open, provinceId, authenticated, requestedS
                       placeholder="Ví dụ: ít đi bộ, ưu tiên ăn đặc sản..."
                       className="w-full resize-y rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"/>
                   </label>
-                  <button type="button" disabled={busy || form.days < 1 || form.days > 14 || form.partySize < 1 || form.partySize > 20 || form.totalBudgetVnd < 200000 || (form.includeArrivalTransport && (form.arrivalTransportVnd <= 0 || form.arrivalTransportVnd > form.totalBudgetVnd - 200000))}
+                  {guestDraft && <button type="button" onClick={importGuest}
+                    className="text-xs font-semibold text-sky-800 underline">Nhập nháp khách của tỉnh này</button>}
+                  {pins.length>0 && <div className="space-y-2 text-xs">
+                    <strong>Điểm đã chọn</strong>
+                    {pins.map(n=><button key={n} type="button" aria-label={'Bỏ chọn '+n} className="block text-left text-emerald-800"
+                      onClick={()=>setPins(old=>old.filter(v=>v!==n))}>{n} ×</button>)}
+                    <button type="button" disabled={busy || busySave} onClick={applyPicks}
+                      className="rounded-xl bg-emerald-700 px-3 py-2 text-white">{plan?'Thêm vào ngày '+selectedDay:'Tạo nháp từ điểm đã chọn'}</button>
+                    <p>Điểm tự thêm chưa có giá. Kiểm tra và nhập chi phí trước khi chốt.</p>
+                  </div>}
+                  {localStatus && <div className="text-xs text-slate-700"><span role="status">{localStatus}</span> · <button disabled={busy||busySave} onClick={resetDraft} className="underline">Xóa nháp</button></div>}
+                  <button type="button" disabled={busySave || busy || form.days < 1 || form.days > 14 || form.partySize < 1 || form.partySize > 20 || form.totalBudgetVnd < 200000 || (form.includeArrivalTransport && (form.arrivalTransportVnd <= 0 || form.arrivalTransportVnd > form.totalBudgetVnd - 200000))}
                     onClick={() => void generate()}
                     className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-950 px-4 py-3 text-sm font-bold text-white transition hover:bg-slate-800 disabled:opacity-50">
                     {busy ? <LoaderCircle className="h-4 w-4 animate-spin"/> : <WandSparkles className="h-4 w-4"/>}
                     {busy ? 'Đang tạo lịch trình...' : 'Tạo lịch trình bằng AI'}
                   </button>
-                  {busy ? <button type="button" onClick={() => requestAbort.current?.abort()}
-                    className="w-full text-center text-xs font-semibold text-rose-700 underline">Hủy yêu cầu AI</button> : null}
+
                   <p className="text-[11px] leading-4 text-slate-500">Lưu trú, di chuyển và quỹ dự phòng được tính trong ngân sách. Giá chỉ là ước tính, không phải báo giá trực tiếp.</p>
                 </div>
               </div>
@@ -453,7 +540,7 @@ export function AiItineraryPlanner({ open, provinceId, authenticated, requestedS
                     {!saved.length && !listLoading ? <p className="text-xs text-slate-400">Chưa có lịch trình AI đã lưu.</p> : null}
                   </div>
                 </section>
-              ) : <p className="rounded-xl bg-amber-50 p-3 text-xs text-amber-800">Đang ở chế độ khách: bạn có thể tạo và xem bản nháp. Đăng nhập để lưu lịch trình qua nhiều lần mở web.</p>}
+              ) : <p className="rounded-xl bg-amber-50 p-3 text-xs text-amber-800">Đang ở chế độ khách: bạn có thể tạo và xem bản nháp. Nháp hợp lệ lưu trong trình duyệt này. Đăng nhập để lưu vào tài khoản.</p>}
             </aside>
 
             <div className="min-w-0 space-y-4">
@@ -490,7 +577,7 @@ export function AiItineraryPlanner({ open, provinceId, authenticated, requestedS
                         className="w-full rounded-lg border border-transparent bg-transparent px-1 py-1 text-lg font-extrabold text-slate-950 outline-none focus:border-slate-300 sm:text-xl" />
                       <p className="mt-1 text-xs text-slate-500">{plan.days} ngày · {plan.partySize} người · {provincesData[plan.provinceId].name} · {STYLE_CHOICES.find(style => style.id === plan.style)?.title}</p>
                     </div>
-                    <button disabled={!authenticated || busySave} type="button" onClick={() => void savePlan()}
+                    <button disabled={!authenticated || busySave || busy} type="button" onClick={() => void savePlan()}
                       className="flex shrink-0 items-center gap-2 rounded-xl bg-emerald-700 px-4 py-2.5 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50">
                       {busySave ? <LoaderCircle className="h-4 w-4 animate-spin"/> : <BookmarkCheck className="h-4 w-4"/>}
                       {savedId ? 'Cập nhật bản lưu' : 'Lưu lịch trình'}
@@ -522,6 +609,15 @@ export function AiItineraryPlanner({ open, provinceId, authenticated, requestedS
                     <span>🎟️ Tham quan: {price(plan.budgetBreakdown.activitiesVnd)}</span>
                     <span>💰 Dự phòng: {price(plan.budgetBreakdown.reserveVnd)}</span>
                   </div>
+                  {plan.schedule.flatMap(day=>checkDay(day.stops).map((issue,i)=>
+                    <p className="mt-2 text-xs text-amber-800" key={day.day+'-'+i}>Ngày {day.day} · {issue}</p>))}
+                  {plan.schedule.some(d=>d.stops.some(s=>s.source==='catalog'&&!s.estimatedCostVnd)) &&
+                    <p className="mt-2 text-xs text-amber-800">Điểm tự chọn có giá 0đ. Dự toán có thể chưa đủ.</p>}
+                  {budgetOver && (suggestion ? <button type="button" disabled={busy||busySave} className="mt-2 text-left text-xs font-bold text-emerald-800 underline"
+                    onClick={()=>{ if(window.confirm('Bỏ '+suggestion.removed.join(', ')+' để còn '+price(suggestion.plan.estimatedSpendVnd)+'?')) {
+                      changePlan(()=>suggestion.plan); setEditingStop(null);
+                    } }}>Đề xuất bỏ {suggestion.removed.join(', ')} · còn {price(suggestion.plan.estimatedSpendVnd)}</button>
+                    : <p className="mt-2 text-xs text-amber-800">Không đủ ngân sách để giữ các điểm bắt buộc. Hãy chỉnh chi phí hoặc số ngày.</p>)}
                   {plan.warnings.length ? <ul className="mt-3 space-y-1 text-xs text-amber-800">
                     {plan.warnings.map((warning, index) => <li key={index}>• {warning}</li>)}
                   </ul> : null}
@@ -663,7 +759,7 @@ export function AiItineraryPlanner({ open, provinceId, authenticated, requestedS
               </> : null}
             </div>
           </div>
-        </div>
+        </fieldset>
       </section>
     </div>
   );

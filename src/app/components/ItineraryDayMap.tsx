@@ -1,3 +1,4 @@
+import { parseRoad, checkDay } from '../../utils/trip-engine';
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { ExternalLink, LocateFixed, MapPin, Minus, Pencil, Plus, RefreshCw, Route } from 'lucide-react';
 import type { ItineraryStop } from '../../utils/itinerary';
@@ -239,12 +240,48 @@ export function ItineraryDayMap({ provinceId, provinceName, stops, onEditStop }:
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signature, retry]);
 
+  const path = stops.map(s=>points.find(p=>p.id===s.id));
+  const coordinates = path.length>=2 && path.every(Boolean) ? path.map(p=>p!.lon+','+p!.lat).join(';') : '';
+  const [road,setRoad]=useState<ReturnType<typeof parseRoad> | null>(null);
+  const [routeStatus,setRouteStatus]=useState('');
+  const routing=useRef<AbortController|null>(null);
+  useEffect(()=>{
+    setRoad(null); setRouteStatus('');
+    return ()=>routing.current?.abort();
+  },[coordinates,signature]);
+  async function route() {
+    if (!coordinates || loading) return;
+    const controller=new AbortController();
+    routing.current=controller;
+    setRouteStatus('Đang tính…');
+    try {
+      const response=await fetch('https://router.project-osrm.org/route/v1/driving/'+coordinates+'?overview=false&steps=false',{
+        signal:AbortSignal.any([controller.signal,AbortSignal.timeout(10000)]),referrerPolicy:'no-referrer'
+      });
+      if (!response.ok) throw Error();
+      const result=parseRoad(await response.json(),stops.length);
+      if (!controller.signal.aborted) {setRoad(result); setRouteStatus('');}
+    } catch {
+      if (!controller.signal.aborted) setRouteStatus('Không lấy được tuyến ô tô. Hãy thử lại hoặc mở Google Maps.');
+    }
+  }
+
   const locatedIds = new Set(points.map(p => p.id));
   const notLocated = stops.filter(s => !locatedIds.has(s.id));
   const selected = stops.find(stop => stop.id === selectedStopId) ?? stops[0] ?? null;
 
   return (
     <section aria-label="Bản đồ lịch trình theo ngày" className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+      {stops.length>1 && <div className="space-y-1 border-b border-slate-100 p-3 text-xs text-slate-700" aria-live="polite">
+        {road ? <>
+          <strong>Tuyến ô tô · {road.km.toFixed(1)} km · khoảng {road.minutes.reduce((a,b)=>a+b,0)} phút</strong>
+          <p>Từng chặng (phút): {road.minutes.join(' → ')} · OSRM, không tính giao thông trực tiếp.</p>
+          {checkDay(stops,road.minutes).map((w,i)=><p className="text-amber-800" key={i}>{w}</p>)}
+        </> : coordinates && !loading ? <>
+          <button type="button" disabled={routeStatus==='Đang tính…'} onClick={route} className="font-semibold text-sky-800 underline">Tính đường ô tô</button>
+          <p>Khi bấm, tọa độ các điểm được gửi tới OSRM. {routeStatus}</p>
+        </> : 'Cần ghim đủ các điểm để tính tuyến ô tô.'}
+      </div>}
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(235px,0.8fr)_minmax(0,1.2fr)]">
         <div className="min-w-0 border-b border-slate-200 p-4 lg:border-b-0 lg:border-r lg:p-5">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
